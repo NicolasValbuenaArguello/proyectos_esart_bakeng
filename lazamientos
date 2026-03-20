@@ -1,0 +1,3 @@
+python -m uvicorn login.main:app --reload --port 8000
+python -m uvicorn usuarios.usuarios:app --reload --port 8001
+python .\servidor_archivos.py
