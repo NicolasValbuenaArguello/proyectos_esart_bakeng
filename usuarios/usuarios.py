@@ -124,6 +124,59 @@ def require_super(payload: dict) -> None:
         raise HTTPException(status_code=403, detail="No autorizado")
 
 
+def get_user_page_permission(user_id: int, page_route: str) -> dict | None:
+    try:
+        with get_conn() as conn:
+            with conn.cursor() as cur:
+                cur.execute("""
+                    SELECT
+                        COALESCE(up.tiene_permiso, rp.tiene_permiso, FALSE) AS tiene_permiso,
+                        COALESCE(up.puede_ver, rp.puede_ver, FALSE) AS puede_ver,
+                        COALESCE(up.puede_crear, rp.puede_crear, FALSE) AS puede_crear,
+                        COALESCE(up.puede_editar, rp.puede_editar, FALSE) AS puede_editar,
+                        COALESCE(up.puede_eliminar, rp.puede_eliminar, FALSE) AS puede_eliminar
+                    FROM paginas p
+                    LEFT JOIN usuario_pagina up
+                        ON up.pagina_id = p.id
+                        AND up.usuario_id = %s
+                    LEFT JOIN usuario_rol ur
+                        ON ur.usuario_id = %s
+                    LEFT JOIN rol_pagina rp
+                        ON rp.pagina_id = p.id
+                        AND rp.rol_id = ur.rol_id
+                    WHERE p.ruta = %s
+                """, (user_id, user_id, page_route))
+
+                row = cur.fetchone()
+    except psycopg.Error:
+        logger.exception("Error consultando permisos de usuario para %s", page_route)
+        raise HTTPException(status_code=500, detail="Error interno del servidor")
+
+    if not row:
+        return None
+
+    return {
+        "tiene_permiso": row[0],
+        "ver": row[1],
+        "crear": row[2],
+        "editar": row[3],
+        "eliminar": row[4]
+    }
+
+
+def require_user_access(payload: dict, page_route: str, action: str) -> None:
+    if payload.get("rol") == "SUPER":
+        return
+
+    user_id = payload.get("user_id")
+    if not user_id:
+        raise HTTPException(status_code=403, detail="No autorizado")
+
+    permissions = get_user_page_permission(user_id, page_route)
+    if not permissions or not permissions.get("tiene_permiso") or not permissions.get(action):
+        raise HTTPException(status_code=403, detail="No autorizado")
+
+
 def normalize_text(value: str, field_name: str, max_length: int = MAX_TEXT_LENGTH) -> str:
     normalized = (value or "").strip()
 
@@ -292,7 +345,7 @@ async def crear_usuario(
     foto: UploadFile = File(None)
 ):
 
-    require_super(payload)
+    require_user_access(payload, "/usuarios/nuevos", "crear")
 
     nombre_completo = normalize_text(nombre_completo, "nombre_completo")
     correo = normalize_email(correo)
@@ -402,7 +455,7 @@ async def crear_usuario(
 
 @router.get("/api/usuarios")
 async def usuarios(payload: dict = Depends(verificar_token)):
-    require_super(payload)
+    require_user_access(payload, "/usuarios/listado", "ver")
 
     try:
         with get_conn() as conn:
@@ -447,7 +500,7 @@ async def usuarios(payload: dict = Depends(verificar_token)):
 # =========================================================
 @router.get("/api/usuarios/permisos")
 async def usuarios_permisos(payload: dict = Depends(verificar_token)):
-    require_super(payload)
+    require_user_access(payload, "/usuarios/listado", "ver")
 
     try:
         with get_conn() as conn:
@@ -714,7 +767,7 @@ async def eliminar_usuario(
     payload: dict = Depends(verificar_token)
 ):
 
-    require_super(payload)
+    require_user_access(payload, "/usuarios/listado", "eliminar")
 
     if payload.get("user_id") == usuario_id:
         raise HTTPException(status_code=400, detail="No puedes eliminar tu propio usuario")
@@ -790,7 +843,7 @@ async def actualizar_usuario(
 
 ):
 
-    require_super(payload)
+    require_user_access(payload, "/usuarios/listado", "editar")
 
     nombre_completo = normalize_text(nombre_completo, "nombre_completo")
     correo = normalize_email(correo)
